@@ -4,24 +4,57 @@ name: NE3OB Quest 3S APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
     runs-on: ubuntu-22.04
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract NE3OB project ZIP
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
         run: |
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Extract project source
+        run: |
+          mkdir -p extracted
           unzip -q NE3OB-Godot-Quest3S-Source.zip -d extracted
           test -f extracted/ne3ob-godot/project.godot
+          test -f extracted/ne3ob-godot/scenes/main.tscn
+          test -f extracted/ne3ob-godot/scripts/main.gd
+
+      - name: Install Godot 4.4.1 and export templates
+        run: |
+          mkdir -p "$HOME/godot" "$HOME/.local/share/godot/export_templates/4.4.1.stable"
+          curl -L --fail -o godot.zip \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip
+          unzip -q godot.zip -d "$HOME/godot"
+          sudo mv "$HOME/godot/Godot_v4.4.1-stable_linux.x86_64" /usr/local/bin/godot
+          sudo chmod +x /usr/local/bin/godot
+          curl -L --fail -o templates.tpz \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz
+          mkdir -p templates
+          unzip -q templates.tpz -d templates
+          cp -a templates/templates/. "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
 
       - name: Create Android export preset
+        working-directory: extracted/ne3ob-godot
         run: |
-          cat > extracted/ne3ob-godot/export_presets.cfg <<'EOF'
+          cat > export_presets.cfg <<'EOF'
           [preset.0]
           name="Android"
           platform="Android"
@@ -31,7 +64,7 @@ jobs:
           export_filter="all_resources"
           include_filter=""
           exclude_filter=""
-          export_path="build/NE3OB-Quest3S.apk"
+          export_path="../NE3OB-Quest3S.apk"
           encryption_include_filters=""
           encryption_exclude_filters=""
           encrypt_pck=false
@@ -40,11 +73,43 @@ jobs:
           [preset.0.options]
           custom_template/debug=""
           custom_template/release=""
-          gradle_build/use_gradle_build=true
-          gradle_build/export_format=0
-          architectures/arm64-v8a=true
+          gradle_build/use_gradle_build=false
           architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
           package/unique_name="com.ne3ob.quest"
           package/name="NE3OB"
           package/signed=false
           EOF
+
+      - name: Configure Godot Android paths
+        run: |
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
+
+      - name: Install Android build template
+        working-directory: extracted/ne3ob-godot
+        run: godot --headless --editor --path . --install-android-build-template
+
+      - name: Import Godot project
+        working-directory: extracted/ne3ob-godot
+        run: godot --headless --editor --path . --quit
+
+      - name: Export Quest APK
+        working-directory: extracted/ne3ob-godot
+        run: |
+          mkdir -p ../build
+          godot --headless --path . --export-debug "Android" ../build/NE3OB-Quest3S.apk
+          test -s ../build/NE3OB-Quest3S.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NE3OB-Quest3S-APK
+          path: extracted/build/NE3OB-Quest3S.apk
+          if-no-files-found: error
