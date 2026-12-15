@@ -6,6 +6,9 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,6 +16,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Extract Godot project
+        run: |
+          unzip -q NE3OB-Godot-Quest3S-Source.zip -d extracted
 
       - name: Setup Godot
         uses: chickensoft-games/setup-godot@v2
@@ -25,17 +32,8 @@ jobs:
           test -f project.godot
           test -f scenes/main.tscn
           test -f scripts/main.gd
+        working-directory: extracted/ne3ob-godot
 
       - name: Validate project
         run: godot --headless --path . --editor --quit
-
-      - name: Upload project
-        uses: actions/upload-artifact@v4
-        with:
-          name: NE3OB-Quest3S-Source
-          path: |
-            project.godot
-            scenes/
-            scripts/
-            README.md
-            android/
+        working-directory: extracted/ne3ob-godot
