@@ -12,60 +12,102 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Java
+      - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Configure Android SDK
+        shell: bash
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
-          echo "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools" >> "$GITHUB_PATH"
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK/build-tools/34.0.0" >> "$GITHUB_PATH"
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android sdkmanager not found under $SDK/cmdline-tools" >&2
+            exit 1
+          fi
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
 
-      - name: Install Android packages
+      - name: Install Android SDK packages
+        shell: bash
         run: |
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER=$(find "$SDK/cmdline-tools" -name sdkmanager -type f | head -n 1)
-          test -n "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          set -euo pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
 
       - name: Extract project
+        shell: bash
         run: |
-          unzip -q NE3OB-Godot-Quest3S-Source.zip -d extracted
-          test -f extracted/ne3ob-godot/project.godot
-          test -f extracted/ne3ob-godot/scenes/main.tscn
-          test -f extracted/ne3ob-godot/scripts/main.gd
+          set -euo pipefail
+          test -f NE3OB-Godot-Quest3S-Source-FIXED.zip
+          unzip -q NE3OB-Godot-Quest3S-Source-FIXED.zip -d extracted
+          PROJECT="$GITHUB_WORKSPACE/extracted/ne3ob-godot"
+          test -f "$PROJECT/project.godot"
+          test -f "$PROJECT/scenes/main.tscn"
+          test -f "$PROJECT/scripts/main.gd"
+          test -f "$PROJECT/scripts/vr_button.gd"
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
 
-      - name: Install Godot
+      - name: Install Godot 4.4.1
+        shell: bash
         run: |
-          curl -L --fail -o godot.zip \
+          set -euo pipefail
+          curl --fail --location --retry 3 --connect-timeout 20 \
+            -o godot.zip \
             https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip
           unzip -q godot.zip
-          sudo mv Godot_v4.4.1-stable_linux.x86_64 /usr/local/bin/godot
-          sudo chmod +x /usr/local/bin/godot
+          sudo install -m 0755 Godot_v4.4.1-stable_linux.x86_64 /usr/local/bin/godot
+          godot --version
 
-      - name: Install export templates
+      - name: Install matching Godot export templates
+        shell: bash
         run: |
-          mkdir -p "$HOME/.local/share/godot/export_templates/4.4.1.stable"
-          curl -L --fail -o templates.tpz \
+          set -euo pipefail
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.4.1.stable"
+          mkdir -p "$TEMPLATE_DIR" templates
+          curl --fail --location --retry 3 --connect-timeout 20 \
+            -o templates.tpz \
             https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz
-          mkdir templates
           unzip -q templates.tpz -d templates
-          cp -a templates/templates/. "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
+          test -d templates/templates
+          cp -a templates/templates/. "$TEMPLATE_DIR/"
+          test -s "$TEMPLATE_DIR/android_debug.apk"
+          test -s "$TEMPLATE_DIR/android_release.apk"
+
+      - name: Create debug signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -noprompt \
+            -keystore "$RUNNER_TEMP/ne3ob-debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          echo "NE3OB_DEBUG_KEYSTORE=$RUNNER_TEMP/ne3ob-debug.keystore" >> "$GITHUB_ENV"
 
       - name: Create Android export preset
         working-directory: extracted/ne3ob-godot
+        shell: bash
         run: |
-          cat > export_presets.cfg <<'EOF'
+          cat > export_presets.cfg <<EOF
           [preset.0]
           name="Android"
           platform="Android"
@@ -87,39 +129,62 @@ jobs:
           gradle_build/use_gradle_build=false
           architectures/armeabi-v7a=false
           architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="1.0"
           package/unique_name="com.ne3ob.quest"
           package/name="NE3OB"
-          package/signed=false
+          package/signed=true
+          keystore/debug="$NE3OB_DEBUG_KEYSTORE"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          xr_features/xr_mode=1
+          screen/immersive_mode=true
           EOF
 
-      - name: Configure Godot Android paths
+      - name: Configure Godot Android SDK paths
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "$HOME/.config/godot"
           cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
           [resource]
           export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/android_sdk_path = "${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export/android/android_sdk_path = "$ANDROID_HOME"
           EOF
 
-      - name: Install Android build template
+      - name: Import and validate project
         working-directory: extracted/ne3ob-godot
-        run: godot --headless --editor --path . --install-android-build-template
-
-      - name: Import project
-        working-directory: extracted/ne3ob-godot
-        run: godot --headless --editor --path . --quit
-
-      - name: Build APK
-        working-directory: extracted/ne3ob-godot
+        shell: bash
         run: |
-          mkdir -p ../build
-          godot --headless --path . --export-debug Android ../build/NE3OB-Quest3S.apk
-          test -s ../build/NE3OB-Quest3S.apk
+          set -euo pipefail
+          timeout 300s godot --headless --editor --path . --quit 2>&1 | tee "$RUNNER_TEMP/godot-import.log"
+          if grep -E "^(ERROR|SCRIPT ERROR):" "$RUNNER_TEMP/godot-import.log"; then
+            echo "Godot reported project import or parse errors." >&2
+            exit 1
+          fi
 
-      - name: Upload APK
+      - name: Export Quest 3S APK
+        working-directory: extracted/ne3ob-godot
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../build
+          timeout 900s godot --headless --path . --export-debug Android ../build/NE3OB-Quest3S.apk 2>&1 | tee "$RUNNER_TEMP/godot-export.log"
+          APK="../build/NE3OB-Quest3S.apk"
+          test -s "$APK"
+          unzip -t "$APK"
+          aapt dump badging "$APK" | grep -F "package: name='com.ne3ob.quest'"
+          unzip -l "$APK" | grep -F 'lib/arm64-v8a/libgodot_android.so'
+          apksigner verify --verbose "$APK"
+          sha256sum "$APK"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: NE3OB-Quest3S-APK
           path: extracted/build/NE3OB-Quest3S.apk
           if-no-files-found: error
+          retention-days: 14
