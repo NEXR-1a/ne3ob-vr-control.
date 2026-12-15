@@ -1,43 +1,41 @@
 
-name: Build NE3OB VR Controller
+name: NE3OB Quest 3S Build
 
 on:
   workflow_dispatch:
   push:
     branches: [main, master]
 
-permissions:
-  contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download project
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract project ZIP
+      - name: Setup Godot
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.4.1
+          use-dotnet: false
+
+      - name: Verify project
         run: |
-          unzip -q NE3OB-VR-Controller-v0.1.zip -d extracted
+          test -f project.godot
+          test -f scenes/main.tscn
+          test -f scripts/main.gd
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+      - name: Validate project
+        run: godot --headless --path . --editor --quit
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Build APK
-        working-directory: extracted/NE3OB-VR-Controller
-        run: gradle assembleDebug
-
-      - name: Upload APK
+      - name: Upload project
         uses: actions/upload-artifact@v4
         with:
-          name: NE3OB-VR-Controller
-          path: extracted/NE3OB-VR-Controller/app/build/outputs/apk/debug/app-debug.apk
+          name: NE3OB-Quest3S-Source
+          path: |
+            project.godot
+            scenes/
+            scripts/
+            README.md
+            android/
