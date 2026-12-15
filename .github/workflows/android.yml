@@ -1,5 +1,5 @@
 
-name: NE3OB Quest 3S Build
+name: NE3OB Quest 3S APK
 
 on:
   workflow_dispatch:
@@ -10,30 +10,111 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-
+  build-apk:
+    runs-on: ubuntu-22.04
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Godot project
+      - name: Extract NE3OB project ZIP
         run: |
+          set -eux
           unzip -q NE3OB-Godot-Quest3S-Source.zip -d extracted
+          test -f extracted/ne3ob-godot/project.godot
+          test -f extracted/ne3ob-godot/export_presets.cfg
 
-      - name: Setup Godot
-        uses: chickensoft-games/setup-godot@v2
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
-          version: 4.4.1
-          use-dotnet: false
+          distribution: temurin
+          java-version: '17'
 
-      - name: Verify project
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
         run: |
-          test -f project.godot
-          test -f scenes/main.tscn
-          test -f scripts/main.gd
-        working-directory: extracted/ne3ob-godot
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "cmdline-tools;latest" \
+            "cmake;3.10.2.4988404" \
+            "ndk;23.2.8568313"
 
-      - name: Validate project
-        run: godot --headless --path . --editor --quit
+      - name: Download Godot 4.4.1 editor and matching export templates
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/4.4.1.stable"
+          curl -fL --retry 3 \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip \
+            -o "$RUNNER_TEMP/godot/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
+          GODOT_BIN="$(find "$RUNNER_TEMP/godot" -maxdepth 1 -type f -name 'Godot*linux*.x86_64' | head -n 1)"
+          test -n "$GODOT_BIN"
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+
+          curl -fL --retry 3 \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz \
+            -o "$RUNNER_TEMP/godot/templates.tpz"
+          mkdir -p "$RUNNER_TEMP/godot/templates"
+          unzip -q "$RUNNER_TEMP/godot/templates.tpz" -d "$RUNNER_TEMP/godot/templates"
+          TEMPLATE_DIR="$(find "$RUNNER_TEMP/godot/templates" -type d -name templates | head -n 1)"
+          test -n "$TEMPLATE_DIR"
+          cp "$TEMPLATE_DIR"/android_* "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
+          printf '4.4.1.stable' > "$HOME/.local/share/godot/export_templates/4.4.1.stable/version.txt"
+
+      - name: Install Godot OpenXR Vendors plugin for Godot 4.4
         working-directory: extracted/ne3ob-godot
+        run: |
+          set -eux
+          curl -fL --retry 3 \
+            https://github.com/GodotVR/godot_openxr_vendors/releases/download/4.3.1-stable/godotopenxrvendorsaddon.zip \
+            -o "$RUNNER_TEMP/godot/openxr-vendors.zip"
+          mkdir -p "$RUNNER_TEMP/godot/vendors"
+          unzip -q "$RUNNER_TEMP/godot/openxr-vendors.zip" -d "$RUNNER_TEMP/godot/vendors"
+          ADDON_DIR="$(find "$RUNNER_TEMP/godot/vendors" -type d -path '*/addons/godotopenxrvendors' | head -n 1)"
+          test -n "$ADDON_DIR"
+          mkdir -p addons
+          cp -R "$ADDON_DIR" addons/godotopenxrvendors
+          test -f addons/godotopenxrvendors/plugin.cfg
+
+      - name: Configure Android paths for Godot
+        run: |
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF2
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_SDK_ROOT"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF2
+
+      - name: Install Godot Android Gradle build template
+        working-directory: extracted/ne3ob-godot
+        run: |
+          set -eux
+          "$GODOT_BIN" --headless --editor --path . --install-android-build-template --quit
+          test -d android/build
+
+      - name: Import and validate project
+        working-directory: extracted/ne3ob-godot
+        run: |
+          set -eux
+          "$GODOT_BIN" --headless --editor --path . --import --quit
+
+      - name: Export Quest 3S APK
+        working-directory: extracted/ne3ob-godot
+        run: |
+          set -eux
+          mkdir -p build
+          "$GODOT_BIN" --headless --path . --export-debug "Meta Quest" build/NE3OB-Quest3S.apk
+          test -s build/NE3OB-Quest3S.apk
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NE3OB-Quest3S-APK
+          path: extracted/ne3ob-godot/build/NE3OB-Quest3S.apk
+          if-no-files-found: error
